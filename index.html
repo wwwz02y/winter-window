@@ -24258,8 +24258,8 @@ THE SOFTWARE.
 			dispose
 		};
 	}
-	const vertex = "void main() {\n	gl_Position = vec4( position, 1.0 );\n}";
-	const fragment = "uniform sampler2D shadow_pass;\nuniform vec2 resolution;\nuniform float radius;\n#include <packing>\nvoid main() {\n	const float samples = float( VSM_SAMPLES );\n	float mean = 0.0;\n	float squared_mean = 0.0;\n	float uvStride = samples <= 1.0 ? 0.0 : 2.0 / ( samples - 1.0 );\n	float uvStart = samples <= 1.0 ? 0.0 : - 1.0;\n	for ( float i = 0.0; i < samples; i ++ ) {\n		float uvOffset = uvStart + i * uvStride;\n		#ifdef HORIZONTAL_PASS\n			vec2 distribution = unpackRGBATo2Half( texture2D( shadow_pass, ( gl_FragCoord.xy + vec2( uvOffset, 0.0 ) * radius ) / resolution ) );\n			mean += distribution.x;\n			squared_mean += distribution.y * distribution.y + distribution.x * distribution.x;\n		#else\n			float depth = unpackRGBAToDepth( texture2D( shadow_pass, ( gl_FragCoord.xy + vec2( 0.0, uvOffset ) * radius ) / resolution ) );\n			mean += depth;\n			squared_mean += depth * depth;\n		#endif\n	}\n	mean = mean / samples;\n	squared_mean = squared_mean / samples;\n	float std_dev = sqrt( squared_mean - mean * mean );\n	gl_FragColor = pack2HalfToRGBA( vec2( mean, std_dev ) );\n}";
+	const vertex$1 = "void main() {\n	gl_Position = vec4( position, 1.0 );\n}";
+	const fragment$1 = "uniform sampler2D shadow_pass;\nuniform vec2 resolution;\nuniform float radius;\n#include <packing>\nvoid main() {\n	const float samples = float( VSM_SAMPLES );\n	float mean = 0.0;\n	float squared_mean = 0.0;\n	float uvStride = samples <= 1.0 ? 0.0 : 2.0 / ( samples - 1.0 );\n	float uvStart = samples <= 1.0 ? 0.0 : - 1.0;\n	for ( float i = 0.0; i < samples; i ++ ) {\n		float uvOffset = uvStart + i * uvStride;\n		#ifdef HORIZONTAL_PASS\n			vec2 distribution = unpackRGBATo2Half( texture2D( shadow_pass, ( gl_FragCoord.xy + vec2( uvOffset, 0.0 ) * radius ) / resolution ) );\n			mean += distribution.x;\n			squared_mean += distribution.y * distribution.y + distribution.x * distribution.x;\n		#else\n			float depth = unpackRGBAToDepth( texture2D( shadow_pass, ( gl_FragCoord.xy + vec2( 0.0, uvOffset ) * radius ) / resolution ) );\n			mean += depth;\n			squared_mean += depth * depth;\n		#endif\n	}\n	mean = mean / samples;\n	squared_mean = squared_mean / samples;\n	float std_dev = sqrt( squared_mean - mean * mean );\n	gl_FragColor = pack2HalfToRGBA( vec2( mean, std_dev ) );\n}";
 	function WebGLShadowMap(renderer, objects, capabilities) {
 		let _frustum = new Frustum();
 		const _shadowMapSize = new Vector2(), _viewportSize = new Vector2(), _viewport = new Vector4(), _depthMaterial = new MeshDepthMaterial({ depthPacking: RGBADepthPacking }), _distanceMaterial = new MeshDistanceMaterial(), _materialCache = {}, _maxTextureSize = capabilities.maxTextureSize;
@@ -24275,8 +24275,8 @@ THE SOFTWARE.
 				resolution: { value: new Vector2() },
 				radius: { value: 4 }
 			},
-			vertexShader: vertex,
-			fragmentShader: fragment
+			vertexShader: vertex$1,
+			fragmentShader: fragment$1
 		});
 		const shadowMaterialHorizontal = shadowMaterialVertical.clone();
 		shadowMaterialHorizontal.defines.HORIZONTAL_PASS = 1;
@@ -32580,13 +32580,14 @@ varying vec2 vRand;
 varying vec3 center;
 uniform float height;
 uniform float diffusePass;
+uniform float lensScale;
 uniform sampler2D zTex;
 void main(){
  vec4 view=modelViewMatrix*vec4(position,1.);
  gl_Position=projectionMatrix*view;
  float h=height*projectionMatrix[1][1]*.5/-view.z;
  gl_PointSize=(shape.z==2.?1.83:shape.z==4.?2.17:shape.z==3.?1.31:.81)*h;
- gl_PointSize=mix(gl_PointSize,randoms.y*height*mix(1.22,.79,smoothstep(5.,11.,-view.z)),diffusePass);
+ if(diffusePass>.5)gl_PointSize=randoms.y*height*lensScale*mix(1.22,.79,smoothstep(5.,11.,-view.z));
  vShape=shape;vRand=randoms;
  center=vec3(gl_Position.xy/gl_Position.w*.5+.5,-view.z);
  float d=texture(zTex,center.xy).x;
@@ -32594,14 +32595,32 @@ void main(){
  float visibility=1.-smoothstep(.022,.22,-view.z-z);
  vShape.y*=mix(shape.z==3.?.40:.032,1.,visibility);
  vShape.x=h*shape.x/gl_PointSize;
+ // Save occlusion per emitter while the full resolution depth buffer is available.
+ if(diffusePass>1.5){
+   gl_Position=vec4((float(gl_VertexID)+.5)*2./height-1.,0.,0.,1.);
+   gl_PointSize=1.;
+ }
 }
 `;
-	const pointFS = noiseGL + `
+	const lensGL = `
+// The fixed exposure and the live light layer share one aperture and falloff.
+float aperture(vec2 p,float eccentricity,float seed){
+  float r=2.*length(p*vec2(1.+eccentricity*.10,1.));
+  float soft=mix(.225,.100,seed);
+  float disc=.67*(1.-smoothstep(.49-soft,.49+soft,r));
+  disc+=.25*exp(-pow(abs(r-.437)/.093,2.));
+  disc+=.31*exp(-r*r*10.)+.26*exp(-r*r*2.35);
+  return disc*(1.-smoothstep(.25,.5,length(p)));
+}
+float lampFlux(float seed){return .024+.169*seed*seed;}
+`;
+	const pointFS = noiseGL + lensGL + `
  varying vec4 vShape;
  varying vec2 vRand;
  varying vec3 center;
  uniform float diffusePass;
  void main(){
+   if(diffusePass>1.5){gl_FragColor=vec4(vShape.y*.25,0.,0.,1.);return;}
    vec2 p=gl_PointCoord.xy-.5;
    float r=length(p);
    if(r>.5)discard;
@@ -32624,21 +32643,18 @@ void main(){
        star=.071*exp(-r*25.)*pow(abs(cos(atan(p.y,p.x)*2.+.41)),46.);
        nearGlow*=t==1.?.35:.307;
      }
+     // Keep the filament and the broad spill. The live pass supplies the variable part.
+     if(t==0.)nearGlow*=.36;
      col=(amber*(nearGlow+farGlow+star)+vec3(.83,.68,.42)*bell(u*1.4)*(t>=2.?.027:.87))*k;
    }else{
-     float rr=2.*length(p*vec2(1.+(center.x-.5)*.1,1.0));
-     float edge=mix(.275,.144,vRand.x);
-     float blade=1.+.009*cos(atan(p.y,p.x)*8.);
-     rr*=blade;
-     float disc=(1.-smoothstep(.51-edge,.51+edge,rr))*.64;
-     disc+=.21*bell((rr-.46)/.105);
-     disc+=.43*bell(rr*2.92)+.21*bell(rr*1.62);
-     float light=.026+.129*pow(vRand.x,2.1);
+     float disc=aperture(p,center.x-.5,vRand.x);
+     float light=lampFlux(vRand.x);
      if(t==1.)light=.019;
      if(t==2.)light=.066;
      if(t==4.)light=.064;
      if(t==3.)light=.018;
-     col=amber*k*disc*light;
+     if(t==0.||t==2.)light*=.22;
+     gl_FragColor=vec4(amber*k*disc*light,1.);return;
    }
    gl_FragColor=vec4(col*(1.-smoothstep(.18,.5,r)),1.);
  }
@@ -32698,8 +32714,8 @@ void main(){
 			let { x, y, z } = l.p;
 			lp.push(x, y, z);
 			sl.push(l.r, l.k, l.type, l.temp);
-			let size = random(.042, .103);
-			if (l.type === 2) size = .17;
+			let size = random(.036, .093);
+			if (l.type === 2) size = .148;
 			if (l.type === 4) size = .135;
 			if (l.type === 3) size = .106;
 			ran.push(random() ** 1.18, size);
@@ -32711,7 +32727,8 @@ void main(){
 		const optics = surface(pointFS, {
 			zTex: null,
 			height: 0,
-			diffusePass: 0
+			diffusePass: 0,
+			lensScale: 1
 		}, {
 			vertexShader: pointVS,
 			transparent: true,
@@ -32748,6 +32765,8 @@ void main(){
 		});
 		draw(renderer, compose, picture);
 		const { points } = world;
+		const lensScale = Math.max(.69, 6.89 / camHeight);
+		points.material.uniforms.lensScale.value = lensScale;
 		points.material.uniforms.zTex.value = dd;
 		points.material.uniforms.height.value = h;
 		points.material.uniforms.diffusePass.value = 0;
@@ -32755,6 +32774,12 @@ void main(){
 		points.material.uniforms.height.value = bokeh.height;
 		points.material.uniforms.diffusePass.value = 1;
 		renderer.setRenderTarget(bokeh);
+		renderer.clear();
+		renderer.render(points, camera);
+		const visibility = target(points.geometry.getAttribute("position").count, 1, false);
+		points.material.uniforms.height.value = visibility.width;
+		points.material.uniforms.diffusePass.value = 2;
+		renderer.setRenderTarget(visibility);
 		renderer.clear();
 		renderer.render(points, camera);
 		sky.dispose();
@@ -32773,8 +32798,11 @@ void main(){
 			bokeh,
 			camera,
 			camHeight,
+			lensScale,
+			visibility,
 			dispose() {
 				depths.dispose();
+				visibility.dispose();
 			}
 		};
 	}
@@ -33272,7 +33300,7 @@ vec3 shoulder(vec3 hdr){
      v=mat2(-.73737,.67549,-.67549,-.73737)*v;
    }
    a/=24.;b/=24.;
-   vec3 spread=(.40*a+.46*b);
+   vec3 spread=(.35*a+.43*b);
    gl_FragColor=vec4(sqrt(max(spread,vec3(0.))),1.);
  }
 `;
@@ -33292,16 +33320,22 @@ vec3 shoulder(vec3 hdr){
 uniform sampler2D dispersed;
 uniform sampler2D bokeh;
 uniform vec2 size;
-vec3 stipple(vec2 v,float seed){
+// Microscopic droplets on the glass scatter the sky above and catch the warm sill below.
+// Scale the meniscus by pixel footprint to keep subpixel beads from turning into black grit.
+float microDew(vec2 v,float seed,float chance,float pixelSize){
   vec2 id=floor(v),local=fract(v);
-  vec2 d=local-vec2(.176+.648*hash(id+seed),.176+.648*hash(id+seed+7.8));
-  float radius=.031+.129*pow(hash(id+seed+36.),1.4);
-  return vec3(d/radius,hash(id+seed+365.));
-}
-float beadLight(vec3 spot,float chance){
-  float d=length(spot.xy);
-  float s=1.-smoothstep(.52,1.14,d);
-  return s*(-.39-.51*spot.y+.74*bell(length(spot.xy-vec2(-.31,.42))*4.1))*step(spot.z,chance);
+  float seedR=hash(id+seed+36.);
+  float radius=.042+.154*seedR*seedR;
+  vec2 d=local-vec2(.21+.58*hash(id+seed),.21+.58*hash(id+seed+7.8));
+  vec2 p=d*vec2(1.,.84+.14*hash(id+seed+6.))/radius;
+  float r=length(p);
+  float aa=clamp(.48*pixelSize/radius,.13,.86);
+  float inside=1.-smoothstep(.86-aa,1.+aa,r);
+  float edge=bell((r-.81)/(.14+.47*aa));
+  float reflection=bell(length((p-vec2(-.32,.40))*vec2(1.,1.38))/(.21+.43*aa));
+  float foot=bell(length((p-vec2(.06,-.53))*vec2(.78,1.36))/(.29+.41*aa));
+  float lens=inside*(-.14-.35*p.y-.36*edge+1.34*reflection+.68*foot);
+  return lens*smoothstep(.12,.99,radius/pixelSize)*step(hash(id+seed+365.),chance);
 }
 void main(){
   vec2 uv=vUv;
@@ -33317,34 +33351,35 @@ void main(){
   float mist=fbm(p*vec2(27.,19.)+cloud*1.63);
   float wet=fbm(p*vec2(69.,61.)+mist*1.7);
   float salt=fbm(p*vec2(342.,307.)+valley*4.29);
-  float scratch=noise(p*vec2(234.,27.)+wet*1.21);
+  float drainage=fbm(p*vec2(47.,3.7)+vec2(.46*cloud+.19*mist,valley));
+  float scratch=noise(p*vec2(234.,19.)+vec2(.82*mist,wet));
   float fine=noise(p*643.);
-  float fog=.36*valley+.27*cloud+.22*mist+.15*wet;
-  float pore=(salt-.5)*.42+.19*(wet-.5)+.12*(scratch-.5)+.13*grain;
-  vec2 warp=vec2(.66*wet+.34*scratch-.5,pore);
-  vec2 offset=uv+(warp*vec2(.013/ratio,.012));
+  float fog=.29*valley+.25*cloud+.17*mist+.09*wet+.20*drainage;
+  float pore=(salt-.5)*.39+.21*(wet-.5)+.12*(scratch-.5)+.093*grain;
+  vec2 warp=vec2(.63*wet+.37*scratch-.5,pore);
+  vec2 offset=uv+(warp*vec2(.009/ratio,.009));
   vec3 haze=texture2D(dispersed,offset).rgb;
   vec3 disc=texture2D(bokeh,offset).rgb;
   // A small neutral room contribution whitens the film. Dense areas wash out saturation before contrast.
-  float depth=.89+.63*(fog-.5)+.17*(cloud-.5);
-  float thickness=sat(.14+uv.y*.69+.38*(fog-.5));
-  vec3 ambient=mix(vec3(.213,.196,.18),vec3(.123,.118,.112),thickness);
-  ambient+=vec3(.062,.062,.055)*bell((uv.x-.64)*2.49);
-  float cool=.83+.28*mist;
-  vec3 backlight=sq(haze)*vec3(.85,.78,.745);
-  vec3 forward=disc*vec3(2.36,1.88,1.40)*(1.54-.59*depth);
+  float cold=.29*(1.-smoothstep(.0,.17,edge));
+  float depth=.92+.84*(fog-.5)+.25*(cloud-.5)+cold;
+  float thickness=sat(.02+uv.y*.90+.25*(fog-.5));
+  vec3 ambient=mix(vec3(.25,.237,.222),vec3(.115,.111,.109),thickness);
+  ambient+=vec3(.054,.056,.055)*bell((uv.x-.64)*2.49);
+  vec3 backlight=sq(haze)*vec3(.84,.796,.78)*(.84+.15*depth);
+  vec3 forward=disc*vec3(2.54,2.14,1.50)*clamp(1.73-.75*depth,.45,1.38);
   vec3 c=shoulder(sq(ambient*depth)+backlight+forward);
-  c=mix(c,vec3(dot(c,vec3(.299,.587,.114))),.089*depth);
-  c*=1.+pore*.081+(wet-.5)*.065;
+  c=mix(c,vec3(dot(c,vec3(.299,.587,.114))),.084*depth);
+  c*=1.+pore*.060+(wet-.5)*.052+.033*(drainage-.5);
   c+=vec3(.123,.042,.011)*fireMask(uv)*(.72+.46*cloud);
-  c+=vec3(1.,.959,.91)*((grain*.021+(salt-.5)*.039+(fine-.5)*.031));
-  float density=.18+.72*smoothstep(.23,.64,.44*cloud+.34*mist+.22*wet);
-  float dew=beadLight(stipple(p*75.2,1.98),.38*density);
-  dew+=beadLight(stipple(p*113.71,14.6),.62*density);
-  dew+=beadLight(stipple(p*189.22,9.9),.85*density);
-  c+=dew*(.13+.12*c.r);
+  c+=vec3(1.,.959,.91)*(grain*.014+(salt-.5)*.031+(fine-.5)*.020);
+  float density=.11+.94*smoothstep(.37,.68,.24*cloud+.3*mist+.31*wet+.15*drainage+cold*.45);
+  float dew=microDew(p*71.2,1.98,.54*density,71.2/size.y);
+  dew+=microDew(p*125.71,14.6,.85*density,125.71/size.y);
+  dew+=microDew(p*212.22,9.9,density,212.22/size.y);
+  c+=dew*(.123+.151*c.r)*vec3(1.,.956,.882);
   float seal=uv.y-alongFoot(uv,ratio);
-  c+=vec3(.12,.096,.061)*bell((seal-.0036-wet*.0013)/.0014)*salt;
+  c+=vec3(.17,.129,.086)*bell((seal-.0036-wet*.0013)/.0014)*salt;
   c*=.71+.29*smoothstep(.0,.033+.013*mist,edge);
   gl_FragColor=vec4(c,sat(.5+pore*1.59+.55*(wet-.5)));
 }
@@ -33388,10 +33423,14 @@ void main(){
 		};
 	}
 	const compose = base + edgeGL + `
-uniform sampler2D glass,wet,falling,trim;
+uniform sampler2D glass,wet,falling,trim,lamps;
 uniform vec2 texel;
 uniform float t,warmth,curtain;
-uniform float reduced;
+vec3 glow(vec3 c,vec2 light){
+  // Add light in linear space. Dim lamps can never subtract the colour of the snow.
+  vec3 energy=light.x*vec3(2.61,.52,.054)+light.y*vec3(0.,.93,.34);
+  return c+shoulder(sq(c)+energy)-shoulder(sq(c));
+}
 void main(){
   vec2 uv=vUv;
   vec4 e=edges(uv,ratio);
@@ -33410,9 +33449,8 @@ void main(){
     vec4 state=texture2D(wet,uv+n*inv*.0028)*curtain;
     vec4 flakes=texture2D(falling,uv);
     float flake=flakes.a;
-    float phase=sin(uv.x*37.+t*1.71)*sin(uv.y*29.-t*.91);
-    float glitter=(warmth-.94)*.079+.044*phase;
-    c+=c*glitter*smoothstep(.31,.81,c.r);
+    vec2 fogLight=texture2D(lamps,uv+n*inv*.0036).rg;
+    if(fogLight.x>0.)c=glow(c,fogLight*(1.+n.x*.11));
     c+=flakes.rgb*.071*(1.-.44*c.r);
     if(state.r+state.g>.0001){
       vec2 gx=texture2D(wet,uv+vec2(texel.x,0.)).rg-texture2D(wet,uv-vec2(texel.x,0.)).rg;
@@ -33423,20 +33461,21 @@ void main(){
       float openness=smoothstep(.031,.964,state.r);
       float trail=state.g*(1.-openness*.93);
       float strength=max(openness,trail*.49);
-      vec2 offset=(.033*grad+.008*trailGrad+n*(.0036*wetEdge+.00091*trail+.00029*state.b))*inv;
+      vec2 offset=(.034*grad+.008*trailGrad+n*(.0057*wetEdge+.00091*trail+.00029*state.b))*inv;
       vec2 ray=uv+offset;
       vec3 sharp=texture2D(picture,ray).rgb;
       if(strength<.997){
         vec3 diffuse=textureLod(picture,ray,1.5+2.6*(1.-openness)).rgb;
         sharp=mix(sharp,diffuse,sat((1.-strength)*2.+.29*trail));
       }
+      vec2 glowPair=texture2D(lamps,ray).ba;
+      if(glowPair.x>0.)sharp=glow(sharp,glowPair*1.36);
       vec3 scene=sharp*(1.-flake)+flakes.rgb;
       scene+=vec3(.009,.007,.005);
-      scene+=gold*glitter*smoothstep(.51,.96,scene.r);
       c=mix(c,scene,strength);
-      c*=1.-wetEdge*(.156+n.x*.043)-.109*trail;
-      c+=vec3(1.,.877,.682)*(.64*max(0.,-grad.y+grad.x*.51)+.18*max(0.,trailGrad.x*.76-trailGrad.y*.31));
-      c+=gold*(n.x+.55*n.y)*(.041*wetEdge+.03*trail);
+      c*=1.-wetEdge*(.158+n.x*.053)-.109*trail;
+      c+=vec3(1.,.904,.75)*(.54*max(0.,-grad.y+grad.x*.51)+.21*max(0.,trailGrad.x*.76-trailGrad.y*.31));
+      c+=gold*(n.x+.55*n.y)*(.065*wetEdge+.03*trail);
     }
     float f=uv.x*14.6+sin(uv.y*11.);
     float flames=.4+.6*sq(sin(1.63*f+.5*sin(t*1.58)))*sq(sin(.58*f+sin(t*1.21)));
@@ -33497,11 +33536,11 @@ void main(){
    gl_FragColor=vec4(.0,t*brush.w,.0,.0);
  }else{
    float signedDist=dot(vec2(-d.y,d.x),off)*sqrt(inv)/r;
-   float fibers=.51+.28*sin(signedDist*42.4+brush.z)+.21*sin(signedDist*67.3-brush.z);
-   float outer=rho+.027*sin(P.y*59.+P.x*94.+brush.z)+.013*sin(P.x*226.-P.y*27.);
-   float wipe=1.-smoothstep(.803,1.117,outer+.023*(fibers-.5));
-   float ridge=pow(max(.0,fibers),4.)*smoothstep(.19,.96,rho);
-   gl_FragColor=vec4(wipe*(1.-ridge*.067),0.,wipe*(1.-ridge*.13),1.-smoothstep(.8,1.07,outer));
+   float fibers=.5+.28*sin(signedDist*31.4+brush.z)+.22*sin(signedDist*48.3-brush.z);
+   float outer=rho+.033*sin(P.y*59.+P.x*94.+brush.z)+.017*sin(P.x*226.-P.y*27.);
+   float wipe=1.-smoothstep(.735,1.151,outer+.051*(fibers-.5));
+   float ridge=pow(max(.0,fibers),3.)*smoothstep(.23,.95,rho);
+   gl_FragColor=vec4(wipe*(1.-ridge*.11),0.,wipe*(1.-ridge*.31),1.-smoothstep(.77,1.12,outer));
  }
 }
 `;
@@ -33596,7 +33635,7 @@ void main(){
 	const beadFS = noiseGL + edgeGL + `
 varying vec2 local,uvV,cp;
 varying vec4 dynamics;
-uniform sampler2D picture,glass,trim;
+uniform sampler2D picture,glass,trim,lamps;
 uniform float aspect;
 void main(){
  if(edgeDist(edges(uvV,aspect))<.001)discard;
@@ -33615,6 +33654,10 @@ void main(){
  ray.y+=.067;
  vec3 source=textureLod(picture,ray,2.35).rgb;
  vec3 env=texture2D(glass,cp).rgb;
+ vec2 spill=texture2D(lamps,cp).rg;
+ vec2 glimmer=texture2D(lamps,ray).ba;
+ env+=vec3(1.,.82,.49)*(1.-env)*min(.96,spill.x*3.2);
+ source+=vec3(1.,.82,.49)*(1.-source)*min(.96,glimmer.x*3.1);
  vec3 c=mix(source,env,.63)*(.95-.25*p.y);
  c*=1.-.50*bell((r-.85)/.155);
  float key=bell(length((p-vec2(-.31,.53))*vec2(6.3,8.7)));
@@ -33648,7 +33691,8 @@ void main(){
 				aspect: this.aspect,
 				picture: null,
 				glass: null,
-				trim: null
+				trim: null,
+				lamps: null
 			}, {});
 			this.fade = surface(fadeFS, {
 				last: null,
@@ -33738,7 +33782,7 @@ void main(){
 			return this.elapsed - this.lastWipe < 260;
 		}
 		radius(touch, pressure) {
-			return clamp(this.aspect * .091, .04, .069) * (touch ? 1.12 : 1) * (.945 + .116 * (pressure || .5));
+			return clamp(this.aspect * .052, .023, .042) * (touch ? 1.13 : 1) * (.935 + .13 * (pressure || .5));
 		}
 		start(x, y, touch, pressure = .5) {
 			return {
@@ -33772,8 +33816,8 @@ void main(){
 				if ((d.x - p.x - dx * t) ** 2 + (d.y - p.y - dy * t) ** 2 < (r * .86) ** 2) d.dead = true;
 			}
 			const normal = Math.atan2(dy, dx) + Math.PI * .5;
-			p.carry += len / (r * .206);
-			const count = initial ? 18 : Math.floor(p.carry);
+			p.carry += len / Math.max(.011, r * .36);
+			const count = initial ? 10 : Math.floor(p.carry);
 			if (!initial) p.carry -= count;
 			for (let i = 0; i < count; i++) {
 				const a = (i + random()) / count, ang = initial ? i * 2.4 : normal + (random() < .5 ? Math.PI : 0) + random(-.13, .13);
@@ -33781,8 +33825,8 @@ void main(){
 				const X = p.x + a * dx + dist * Math.cos(ang), Y = p.y + a * dy + dist * Math.sin(ang);
 				if (this.elapsed - this.grid[this.cell(X, Y)] < 45 && random() < .965) continue;
 				let k = random();
-				const flow = initial ? i === 2 || i === 10 : k > .909;
-				let q = this.spawn(X, Y, flow ? random(.00354, .00689) : .00103 + .00352 * k * k, flow, false);
+				const flow = initial ? i === 2 : k > .921;
+				let q = this.spawn(X, Y, flow ? random(.00342, .00599) : 92e-5 + .00295 * k * k, flow, false);
 				if (q && flow) {
 					q.pause = initial ? .069 : random(.016, .9);
 					q.run = random(.42, 2.57);
@@ -33933,7 +33977,8 @@ void main(){
 			this.drops.length = n;
 			this.lines.done(this.renderer, this.layer);
 		}
-		show(pic, glass, trim, opacity) {
+		show(pic, glass, trim, lamps, opacity) {
+			this.beads.mat.uniforms.lamps.value = lamps;
 			this.beads.mat.uniforms.trim.value = trim;
 			for (const d of this.drops) {
 				const age = this.elapsed - d.born;
@@ -34058,6 +34103,93 @@ void main(){
 				material.dispose();
 				geom.dispose();
 				layerRT.dispose();
+			}
+		};
+	}
+
+// twinkle.js
+	const vertex = `
+attribute vec4 shape;
+attribute vec2 randoms;
+uniform sampler2D visibility;
+uniform float height,lensScale,clock,amount;
+varying vec4 lamp;
+varying vec2 lens;
+void main(){
+  float power=4.*texelFetch(visibility,ivec2(gl_VertexID,0),0).r;
+  bool star=shape.z==2.;
+  if((shape.z!=0. && !star)||power<.055){
+    gl_Position=vec4(3.,3.,0.,1.);gl_PointSize=1.;return;
+  }
+  vec4 view=modelViewMatrix*vec4(position,1.);
+  gl_Position=projectionMatrix*view;
+  float diameter=randoms.y*lensScale*mix(1.22,.79,smoothstep(5.,11.,-view.z));
+  float bulb=projectionMatrix[1][1]*.5*shape.x/-view.z;
+  float span=max(.071*lensScale,diameter);
+  gl_PointSize=span*height;
+  float seed=fract(float(gl_VertexID)*.61803399+randoms.x*4.07);
+  float phi=atan(position.z,position.x);
+  float t=clock;
+  // A soft wave follows the wrapped wire. Each filament also has its own timing.
+  float sweep=sin(2.*phi+position.y*2.52-1.78*t+.38*sin(.61*t+position.y));
+  float breath=sin(t*(1.45+1.88*seed)+randoms.x*37.+1.46*shape.w);
+  float glint=.5+.5*sin(t*(2.18+seed*1.35)+seed*41.8);
+  glint*=glint;glint*=glint;glint*=glint;
+  float energy=.51*sweep+.39*breath+1.04*(glint-.196);
+  if(star)energy=.228*sin(t*1.67)+.086*sin(t*2.61+.3);
+  lamp=vec4(max(.025,.79+amount*energy)*power,span/diameter,span/bulb,star?-1.:randoms.x);
+  lens=vec2(gl_Position.x/gl_Position.w*.5,shape.w);
+}`;
+	const fragment = lensGL + `
+varying vec4 lamp;
+varying vec2 lens;
+void main(){
+  vec2 p=gl_PointCoord-.5;
+  float r=length(p);
+  if(r>=.5)discard;
+  bool star=lamp.w<0.;
+  float seed=star?.33:lamp.w;
+  float spread=aperture(p*lamp.y,lens.x,seed);
+  float fog=spread*(star?.069:lampFlux(seed))+.006*exp(-r*r*17.);
+  float u=r*lamp.z;
+  float light=.84/(1.+.57*u*u)+.21*exp(-u*.30)+.012*exp(-r*r*21.);
+  if(star)light*=.135*exp(-r*r*14.);
+  float power=lamp.x*(1.-smoothstep(.38,.50,r));
+  gl_FragColor=power*vec4(fog,fog*lens.y,light*.49,light*.49*lens.y);
+}`;
+	function garland(world, photo, w, h, slow, reduce, high) {
+		const scale = Math.min(.56, (slow ? 275 : 648) / h, 1200 / w);
+		const layer = target(Math.max(2, Math.round(w * scale)), Math.max(2, Math.round(h * scale)), high);
+		const mat = surface(fragment, {
+			height: layer.height,
+			lensScale: photo.lensScale,
+			visibility: photo.visibility.texture,
+			amount: reduce ? .22 : 1,
+			clock: 0
+		}, {
+			vertexShader: vertex,
+			transparent: true,
+			blending: 5,
+			blendEquation: 100,
+			blendSrc: 201,
+			blendDst: 201
+		});
+		const points = new Points(world.points.geometry, mat);
+		points.frustumCulled = false;
+		let last = -1;
+		return {
+			texture: layer.texture,
+			draw(renderer, t) {
+				if (t - last < (slow ? 1 / 18 : 1 / 45) - 5e-4) return;
+				last = t;
+				mat.uniforms.clock.value = reduce ? t * .57 : t;
+				renderer.setRenderTarget(layer);
+				renderer.clear();
+				renderer.render(points, photo.camera);
+			},
+			dispose() {
+				mat.dispose();
+				layer.dispose();
 			}
 		};
 	}
@@ -34335,7 +34467,7 @@ void main(){
 		renderer.setClearColor(0, 0);
 		const high = !!gl.getExtension("EXT_color_buffer_float");
 		const world = courtyard();
-		let photo, plates, water, flakes, output, fade = 1, resetting = false;
+		let photo, plates, water, flakes, lamps, output, fade = 1, resetting = false;
 		let cssWidth, cssHeight, frameId = 0, sizing = 0;
 		const pointers = /* @__PURE__ */ new Map();
 		const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -34352,6 +34484,7 @@ void main(){
 			const s = Math.min(Math.max(1, devicePixelRatio), 2.35, Math.sqrt((slow ? 91e4 : small ? 173e4 : 314e4) / (innerWidth * innerHeight)), 3400 / innerWidth, 2500 / innerHeight);
 			const w = mainW = Math.max(2, Math.round(innerWidth * s)), h = mainH = Math.max(2, Math.round(innerHeight * s));
 			if (photo) {
+				lamps.dispose();
 				photo.dispose();
 				plates.dispose();
 				flakes.dispose();
@@ -34364,6 +34497,7 @@ void main(){
 			plates = develop(renderer, photo, w, h);
 			photo.picture.dispose();
 			photo.bokeh.dispose();
+			lamps = garland(world, photo, w, h, slow, reduce, high);
 			const snowRes = slow ? .53 : .83;
 			flakes = makeSnow(photo, Math.round(w * snowRes), Math.round(h * snowRes));
 			water = new Flow(renderer, w, h, water, slow);
@@ -34376,9 +34510,9 @@ void main(){
 				picture: plates.picture.texture,
 				falling: flakes.layerRT.texture,
 				wet: water.texture,
+				lamps: lamps.texture,
 				warmth: 1,
-				curtain: 1,
-				reduced: reduce ? 1 : 0
+				curtain: 1
 			});
 			lastTime = performance.now();
 			low = 0;
@@ -34396,6 +34530,7 @@ void main(){
 				}
 			}
 			water.tick(dt);
+			lamps.draw(renderer, elapsed);
 			flakes.draw(renderer, elapsed * (reduce ? .56 : 1));
 			const uniforms = output.uniforms;
 			const t = elapsed;
@@ -34404,7 +34539,7 @@ void main(){
 			uniforms.curtain.value = fade;
 			uniforms.warmth.value = 1 + (reduce ? .27 : 1) * (.139 * Math.sin(2.93 * t) + .056 * Math.sin(7.35 * t + .5) + .048 * Math.sin(12.4 * t + 1.2) + .067 * Math.sin(1.173 * t + .52) * Math.cos(5.12 * t));
 			draw(renderer, output, null, false);
-			water.show(plates.picture.texture, plates.glass.texture, plates.trim.texture, fade);
+			water.show(plates.picture.texture, plates.glass.texture, plates.trim.texture, lamps.texture, fade);
 		}
 		function animate(now) {
 			frameId = requestAnimationFrame(animate);
